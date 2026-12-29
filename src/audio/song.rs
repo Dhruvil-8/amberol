@@ -20,6 +20,72 @@ use crate::{
     i18n::i18n,
 };
 
+const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "m4a", "flac", "ogg", "opus", "wav", "wma", "aac", "webm", "mkv", "m4b", "alac", "aiff",
+    "aif", "ape", "wv", "mp4",
+];
+
+fn strip_known_audio_ext(name: &str) -> Option<&str> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    if AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()) {
+        Some(stem)
+    } else {
+        None
+    }
+}
+
+fn strip_trailing_bitrate(s: &str) -> &str {
+    let trimmed = s.trim_end();
+    if let Some(open) = trimmed.rfind('(') {
+        if trimmed.ends_with(')') {
+            let inner = &trimmed[open + 1..trimmed.len() - 1];
+            let inner_lower = inner.to_ascii_lowercase();
+            let digits = inner_lower
+                .strip_suffix("kbps")
+                .or_else(|| inner_lower.strip_suffix("kbs"))
+                .or_else(|| inner_lower.strip_suffix('k'));
+            if let Some(d) = digits {
+                if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) {
+                    return trimmed[..open].trim_end();
+                }
+            }
+        }
+    }
+    trimmed
+}
+
+fn clean_filename_stem(path: &std::path::Path) -> Option<String> {
+    let raw_name = path.file_name()?.to_str()?;
+
+    // Strip primary extension, and handle double extensions like `song.mp3 (1).mp3`
+    let mut name = strip_known_audio_ext(raw_name)
+        .or_else(|| path.file_stem().and_then(|s| s.to_str()))?
+        .to_string();
+
+    // Strip any additional embedded audio extension right before end or before ` (N)`
+    while let Some(stripped) = strip_known_audio_ext(&name) {
+        name = stripped.to_string();
+    }
+    if let Some(open) = name.rfind(" (") {
+        if name.ends_with(')') && name[open + 2..name.len() - 1].chars().all(|c| c.is_ascii_digit())
+        {
+            if let Some(inner_stem) = strip_known_audio_ext(&name[..open]) {
+                name = format!("{}{}", inner_stem, &name[open..]);
+            }
+        }
+    }
+
+    let replaced = name.replace('_', " ");
+    let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned = strip_trailing_bitrate(&collapsed).trim().to_string();
+
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SongData {
     artist: Option<String>,
@@ -128,6 +194,30 @@ impl SongData {
                 }
             }
         };
+
+        let non_empty = |opt: Option<String>| -> Option<String> {
+            opt.filter(|s| !s.trim().is_empty())
+        };
+
+        let mut artist = non_empty(artist);
+        let mut title = non_empty(title);
+        let album = non_empty(album);
+
+        if title.is_none() || artist.is_none() {
+            if let Some(stem) = clean_filename_stem(&path) {
+                if artist.is_none() {
+                    if let Some((parsed_artist, _)) = stem.split_once(" - ") {
+                        let parsed_artist = parsed_artist.trim();
+                        if !parsed_artist.is_empty() {
+                            artist = Some(parsed_artist.to_string());
+                        }
+                    }
+                }
+                if title.is_none() && !stem.is_empty() {
+                    title = Some(stem);
+                }
+            }
+        }
 
         let uuid = match file.query_info(
             "standard::display-name",

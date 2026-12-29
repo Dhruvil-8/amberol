@@ -486,6 +486,27 @@ impl AudioPlayer {
         self.backend.set_volume(volume);
     }
 
+    pub fn rate(&self) -> f64 {
+        self.state.rate()
+    }
+
+    pub fn set_rate(&self, rate: f64) {
+        let rate = rate.clamp(0.5, 2.0);
+        self.state.set_rate(rate);
+        self.backend.set_rate(rate);
+    }
+
+    pub fn cycle_rate(&self) {
+        const RATES: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+        let cur = self.state.rate();
+        let next = RATES
+            .iter()
+            .copied()
+            .find(|r| *r > cur + 0.001)
+            .unwrap_or(RATES[0]);
+        self.set_rate(next);
+    }
+
     pub fn toggle_repeat_mode(&self) {
         let cur_mode = self.queue.repeat_mode();
         let new_mode = match cur_mode {
@@ -543,5 +564,44 @@ impl AudioPlayer {
 
     pub fn replaygain_available(&self) -> bool {
         self.backend.replaygain_available()
+    }
+
+    pub fn set_smooth_transition(&self, enabled: bool) {
+        self.backend.set_smooth_transition(enabled);
+    }
+
+    pub fn set_eq_enabled(&self, enabled: bool) {
+        self.backend.set_eq_enabled(enabled);
+    }
+
+    pub fn set_eq_bands(&self, bands: [f64; 10]) {
+        self.backend.set_eq_bands(bands);
+    }
+
+    pub fn set_eq_band(&self, index: usize, gain: f64) {
+        self.backend.set_eq_band(index, gain);
+    }
+
+    pub fn eq_available(&self) -> bool {
+        self.backend.eq_available()
+    }
+
+    pub fn restore_song_position(&self, pos: u32, seconds: u64) {
+        if let Some(song) = self.queue.skip_song(pos) {
+            for c in &self.controllers {
+                c.set_song(&song);
+            }
+            song.set_playing(true);
+            self.backend.set_song_uri(Some(&song.uri()));
+            self.state.set_current_song(Some(song));
+            self.state.set_playback_state(&PlaybackState::Paused);
+            self.state.set_position(seconds);
+            if seconds > 0 {
+                self.backend.seek_position(seconds);
+            }
+            for c in &self.controllers {
+                c.set_playback_state(&PlaybackState::Paused);
+            }
+        }
     }
 }

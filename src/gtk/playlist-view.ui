@@ -51,7 +51,7 @@
                 <property name="icon-name">selection-mode-symbolic</property>
                 <property name="action-name">queue.select</property>
                 <property name="valign">center</property>
-                <property name="tooltip-text" translatable="yes">Select Songs in the Playlist</property>
+                <property name="tooltip-text" translatable="yes">Select songs to save as a playlist or remove</property>
               </object>
             </child>
           </object>
@@ -113,11 +113,38 @@
                 <property name="tooltip-text" translatable="yes">Select All Songs</property>
               </object>
             </child>
+            <child>
+              <object class="GtkButton" id="queue_move_up_button">
+                <property name="icon-name">go-up-symbolic</property>
+                <property name="tooltip-text" translatable="yes">Move Selected Songs Up</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton" id="queue_move_down_button">
+                <property name="icon-name">go-down-symbolic</property>
+                <property name="tooltip-text" translatable="yes">Move Selected Songs Down</property>
+              </object>
+            </child>
             <child type="center">
               <object class="GtkLabel" id="queue_selected_label">
+                <property name="ellipsize">end</property>
+                <property name="single-line-mode">true</property>
                 <style>
                   <class name="caption"/>
                 </style>
+              </object>
+            </child>
+            <child type="end">
+              <object class="GtkButton" id="queue_play_next_button">
+                <property name="icon-name">media-playback-start-symbolic</property>
+                <property name="tooltip-text" translatable="yes">Play Selected Songs Next</property>
+              </object>
+            </child>
+            <child type="end">
+              <object class="GtkButton" id="queue_save_playlist_button">
+                <property name="icon-name">document-save-symbolic</property>
+                <property name="action-name">queue.save-playlist</property>
+                <property name="tooltip-text" translatable="yes">Save ticked songs as playlist</property>
               </object>
             </child>
             <child type="end">

@@ -5,15 +5,40 @@ Amberol
 
 A small and simple sound and music player that is well integrated with GNOME.
 
-Amberol aspires to be as small, unintrusive, and simple as possible. It does
-not manage your music collection; it does not let you manage playlists, smart
-or otherwise; it does not let you edit the metadata for your songs; it does
-not show you lyrics for your songs, or the Wikipedia page for your bands.
-
-Amberol plays music, and nothing else.
+This fork builds on **Amberol 2025.1** (by Emmanuele Bassi) while keeping its
+clean, lightweight GNOME design — adding the everyday playback and playlist
+features that upstream intentionally leaves out.
 
 ![Full UI](./data/screenshots/amberol-full.png)
 ![Compact UI](./data/screenshots/amberol-compact.png)
+
+Enhancements in this fork (based on Amberol 2025.1)
+---------------------------------------------------
+
+* **Playback speed (`0.5×–2.0×`)** — Pitch-preserving speed (`scaletempo`, with SoundTouch fallback), slider popover, presets, and shortcuts (`[`, `]`, `Backspace`).
+* **10-band Equalizer & smooth fade-in** — Presets (Flat, Bass, Vocal, Rock, EDM), persisted in GSettings.
+* **Filename metadata fallback** — Shows clean titles (and artist before ` - `) for untagged audio files.
+* **Playlists & queue control** — Save/open/append portable `.m3u` (`#EXTINF`, relative paths), **Save as Playlist…** and **Play Selected Next** buttons, drag-and-drop & Move Up/Down reordering, right-click menu.
+* **Polish** — Remembers last song/position, total playlist duration, missing-file notice on `.m3u` load, and overflow-safe scrolling titles.
+
+Building from source (Debian 13 / Ubuntu)
+-----------------------------------------
+
+Runtime dependencies:
+
+    sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+      gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav ffmpeg
+
+Build dependencies:
+
+    sudo apt install meson ninja-build cargo libgtk-4-dev libadwaita-1-dev \
+      libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+      libgstreamer-plugins-bad1.0-dev libgstreamer-gl1.0-dev gettext
+
+Build and install to `~/.local`:
+
+    meson setup build --prefix="$HOME/.local"
+    ninja -C build && meson install -C build
 
 Flatpak builds
 --------------

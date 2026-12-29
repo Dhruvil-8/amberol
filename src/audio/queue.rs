@@ -146,6 +146,74 @@ impl Queue {
         self.notify("n-songs");
     }
 
+    pub fn total_duration(&self) -> u64 {
+        let mut total = 0u64;
+        for i in 0..self.n_songs() {
+            if let Some(song) = self.song_at(i) {
+                total += song.duration();
+            }
+        }
+        total
+    }
+
+    pub fn index_of(&self, song: &Song) -> Option<u32> {
+        for i in 0..self.n_songs() {
+            if let Some(s) = self.song_at(i) {
+                if s.equals(song) {
+                    return Some(i);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn move_song(&self, from: u32, to: u32) -> bool {
+        if self.imp().model.shuffled() {
+            return false;
+        }
+        let n = self.imp().store.n_items();
+        if from >= n || to >= n || from == to {
+            return false;
+        }
+        let Some(obj) = self.imp().store.item(from) else {
+            return false;
+        };
+
+        self.imp().store.remove(from);
+        self.imp().store.insert(to, &obj);
+
+        if let Some(cur) = self.imp().current_pos.get() {
+            let new_cur = if cur == from {
+                to
+            } else if from < cur && cur <= to {
+                cur - 1
+            } else if to <= cur && cur < from {
+                cur + 1
+            } else {
+                cur
+            };
+            self.imp().current_pos.replace(Some(new_cur));
+        }
+
+        self.notify("n-songs");
+        true
+    }
+
+    pub fn move_song_next(&self, song: &Song) -> bool {
+        if self.imp().model.shuffled() {
+            return false;
+        }
+        let Some(from) = self.index_of(song) else {
+            return false;
+        };
+        let target = match self.imp().current_pos.get() {
+            Some(cur) if from > cur => cur + 1,
+            Some(cur) if from < cur => cur,
+            _ => 0,
+        };
+        self.move_song(from, target)
+    }
+
     pub fn remove_song(&self, song: &Song) {
         let was_shuffled = self.imp().model.shuffled();
         let n_songs = self.n_songs();

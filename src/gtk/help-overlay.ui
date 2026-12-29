@@ -103,6 +103,24 @@
                 <property name="action-name">win.seek-forward</property>
               </object>
             </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes" context="shortcut window">Slow down playback speed</property>
+                <property name="action-name">win.speed-down</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes" context="shortcut window">Speed up playback speed</property>
+                <property name="action-name">win.speed-up</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes" context="shortcut window">Reset playback speed to 1×</property>
+                <property name="action-name">win.speed-reset</property>
+              </object>
+            </child>
           </object>
         </child>
       </object>

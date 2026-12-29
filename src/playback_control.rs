@@ -37,6 +37,10 @@ mod imp {
         #[template_child]
         pub repeat_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub speed_button: TemplateChild<gtk::MenuButton>,
+        #[template_child]
+        pub eq_button: TemplateChild<gtk::MenuButton>,
+        #[template_child]
         pub menu_button: TemplateChild<gtk::MenuButton>,
     }
 
@@ -104,6 +108,21 @@ impl PlaybackControl {
 
     pub fn volume_control(&self) -> VolumeControl {
         self.imp().volume_control.get()
+    }
+
+    pub fn speed_button(&self) -> gtk::MenuButton {
+        self.imp().speed_button.get()
+    }
+
+    pub fn eq_button(&self) -> gtk::MenuButton {
+        self.imp().eq_button.get()
+    }
+
+    pub fn set_rate_label(&self, rate: f64) {
+        self.imp()
+            .speed_button
+            .get()
+            .set_label(&crate::utils::format_rate(rate));
     }
 
     pub fn set_repeat_mode(&self, repeat_mode: RepeatMode) {

@@ -22,6 +22,7 @@ mod imp {
         pub position: Cell<u64>,
         pub current_song: RefCell<Option<Song>>,
         pub volume: Cell<f64>,
+        pub rate: Cell<f64>,
     }
 
     #[glib::object_subclass]
@@ -35,6 +36,7 @@ mod imp {
                 position: Cell::new(0),
                 current_song: RefCell::new(None),
                 volume: Cell::new(1.0),
+                rate: Cell::new(1.0),
             }
         }
     }
@@ -59,6 +61,12 @@ mod imp {
                         .default_value(1.0)
                         .read_only()
                         .build(),
+                    ParamSpecDouble::builder("rate")
+                        .minimum(0.5)
+                        .maximum(2.0)
+                        .default_value(1.0)
+                        .read_only()
+                        .build(),
                 ]
             });
             PROPERTIES.as_ref()
@@ -71,6 +79,7 @@ mod imp {
                 "position" => obj.position().to_value(),
                 "song" => self.current_song.borrow().to_value(),
                 "volume" => obj.volume().to_value(),
+                "rate" => obj.rate().to_value(),
 
                 // These are proxies for Song properties
                 "title" => obj.title().to_value(),
@@ -186,6 +195,19 @@ impl PlayerState {
         let new_rounded = format!("{:.2}", volume);
         if old_rounded != new_rounded {
             self.notify("volume");
+        }
+    }
+
+    pub fn rate(&self) -> f64 {
+        self.imp().rate.get()
+    }
+
+    pub fn set_rate(&self, rate: f64) {
+        let old_rate = self.imp().rate.replace(rate);
+        let old_rounded = format!("{:.2}", old_rate);
+        let new_rounded = format!("{:.2}", rate);
+        if old_rounded != new_rounded {
+            self.notify("rate");
         }
     }
 }

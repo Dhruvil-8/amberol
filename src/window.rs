@@ -16,7 +16,7 @@ use crate::{
     audio::{AudioPlayer, RepeatMode, ReplayGainMode, Song},
     config::APPLICATION_ID,
     drag_overlay::DragOverlay,
-    i18n::{i18n, i18n_k, ni18n_f, ni18n_k},
+    i18n::{i18n, i18n_k, ni18n_f},
     playback_control::PlaybackControl,
     playlist_view::PlaylistView,
     queue_row::QueueRow,
@@ -85,6 +85,7 @@ mod imp {
         pub playlist_filtermodel: RefCell<Option<gio::ListModel>>,
 
         pub notify_playing_id: RefCell<Option<glib::SignalHandlerId>>,
+        pub notify_rate_id: RefCell<Option<glib::SignalHandlerId>>,
         pub notify_position_id: RefCell<Option<glib::SignalHandlerId>>,
         pub notify_song_id: RefCell<Option<glib::SignalHandlerId>>,
         pub notify_cover_id: RefCell<Option<glib::SignalHandlerId>>,
@@ -201,6 +202,166 @@ mod imp {
                 debug!("Window::queue.clear()");
                 win.clear_queue();
             });
+            klass.install_action("win.cycle-speed", None, move |win, _, _| {
+                debug!("Window::win.cycle-speed()");
+                win.cycle_speed();
+            });
+            klass.install_action("win.speed-up", None, move |win, _, _| {
+                win.adjust_speed(0.25);
+            });
+            klass.install_action("win.speed-down", None, move |win, _, _| {
+                win.adjust_speed(-0.25);
+            });
+            klass.install_action("win.speed-reset", None, move |win, _, _| {
+                win.set_speed(1.0);
+            });
+            klass.install_action_async("queue.open-playlist", None, |win, _, _| async move {
+                debug!("Window::queue.open-playlist()");
+                let filters = gio::ListStore::new::<gtk::FileFilter>();
+                let filter = gtk::FileFilter::new();
+                gtk::FileFilter::set_name(&filter, Some(&i18n("Playlist files")));
+                filter.add_mime_type("audio/x-mpegurl");
+                filter.add_mime_type("application/x-playlist");
+                filter.add_pattern("*.m3u");
+                filter.add_pattern("*.m3u8");
+                filter.add_pattern("*.pls");
+                filters.append(&filter);
+
+                let xdg_music = match glib::user_special_dir(glib::UserDirectory::Music) {
+                    Some(p) => p,
+                    None => glib::current_dir(),
+                };
+
+                let dialog = gtk::FileDialog::builder()
+                    .accept_label(&i18n("_Open Playlist"))
+                    .filters(&filters)
+                    .initial_folder(&gio::File::for_path(&xdg_music))
+                    .modal(true)
+                    .title(&i18n("Open Playlist"))
+                    .build();
+
+                if let Ok(file) = dialog.open_future(Some(&win)).await {
+                    let songs = utils::load_playlist_file(&file);
+                    win.open_playlist_songs(songs);
+                }
+            });
+            klass.install_action_async("queue.append-playlist", None, |win, _, _| async move {
+                debug!("Window::queue.append-playlist()");
+                let filters = gio::ListStore::new::<gtk::FileFilter>();
+                let filter = gtk::FileFilter::new();
+                gtk::FileFilter::set_name(&filter, Some(&i18n("Playlist files")));
+                filter.add_mime_type("audio/x-mpegurl");
+                filter.add_mime_type("application/x-playlist");
+                filter.add_pattern("*.m3u");
+                filter.add_pattern("*.m3u8");
+                filter.add_pattern("*.pls");
+                filters.append(&filter);
+
+                let xdg_music = match glib::user_special_dir(glib::UserDirectory::Music) {
+                    Some(p) => p,
+                    None => glib::current_dir(),
+                };
+
+                let dialog = gtk::FileDialog::builder()
+                    .accept_label(&i18n("_Append Playlist"))
+                    .filters(&filters)
+                    .initial_folder(&gio::File::for_path(&xdg_music))
+                    .modal(true)
+                    .title(&i18n("Append Playlist"))
+                    .build();
+
+                if let Ok(file) = dialog.open_future(Some(&win)).await {
+                    let songs = utils::load_playlist_file(&file);
+                    let mut valid = Vec::new();
+                    let mut missing = 0u32;
+                    for s in songs {
+                        if s.query_exists(gio::Cancellable::NONE) {
+                            valid.push(s);
+                        } else {
+                            missing += 1;
+                        }
+                    }
+                    if valid.is_empty() {
+                        win.add_toast(i18n("No songs found in playlist"));
+                    } else {
+                        if missing > 0 {
+                            win.add_toast(ni18n_f(
+                                "Skipped one missing file in playlist",
+                                "Skipped {} missing files in playlist",
+                                missing,
+                                &[&missing.to_string()],
+                            ));
+                        }
+                        win.queue_songs(valid, false);
+                    }
+                }
+            });
+            klass.install_action_async("queue.set-default-folder", None, |win, _, _| async move {
+                debug!("Window::queue.set-default-folder()");
+                let current = win.imp().settings.string("default-music-folder");
+                let initial = if !current.is_empty() {
+                    gio::File::for_path(current.as_str())
+                } else {
+                    let xdg_music = match glib::user_special_dir(glib::UserDirectory::Music) {
+                        Some(p) => p,
+                        None => glib::current_dir(),
+                    };
+                    gio::File::for_path(&xdg_music)
+                };
+
+                let dialog = gtk::FileDialog::builder()
+                    .accept_label(&i18n("_Select Folder"))
+                    .initial_folder(&initial)
+                    .modal(true)
+                    .title(&i18n("Set Default Music Folder"))
+                    .build();
+
+                if let Ok(folder) = dialog.select_folder_future(Some(&win)).await {
+                    if let Some(path) = folder.path() {
+                        let _ = win
+                            .imp()
+                            .settings
+                            .set_string("default-music-folder", &path.to_string_lossy());
+                        win.add_toast(i18n("Default music folder saved"));
+                    }
+                }
+            });
+            klass.install_action_async("queue.save-playlist", None, |win, _, _| async move {
+                debug!("Window::queue.save-playlist()");
+                if let Some(player) = win.player() {
+                    if player.queue().is_empty() {
+                        win.add_toast(i18n("The playlist is empty"));
+                        return;
+                    }
+                } else {
+                    return;
+                }
+
+                let filters = gio::ListStore::new::<gtk::FileFilter>();
+                let filter = gtk::FileFilter::new();
+                gtk::FileFilter::set_name(&filter, Some(&i18n("M3U Playlist")));
+                filter.add_mime_type("audio/x-mpegurl");
+                filter.add_pattern("*.m3u");
+                filters.append(&filter);
+
+                let xdg_music = match glib::user_special_dir(glib::UserDirectory::Music) {
+                    Some(p) => p,
+                    None => glib::current_dir(),
+                };
+
+                let dialog = gtk::FileDialog::builder()
+                    .accept_label(&i18n("_Save Playlist"))
+                    .filters(&filters)
+                    .initial_folder(&gio::File::for_path(&xdg_music))
+                    .initial_name("My Playlist.m3u")
+                    .modal(true)
+                    .title(&i18n("Save Playlist"))
+                    .build();
+
+                if let Ok(file) = dialog.save_future(Some(&win)).await {
+                    win.save_playlist_to(&file);
+                }
+            });
             klass.install_property_action("queue.toggle", "playlist-visible");
             klass.install_property_action("queue.shuffle", "playlist-shuffled");
             klass.install_property_action("queue.select", "playlist-selection");
@@ -250,6 +411,7 @@ mod imp {
                 provider: gtk::CssProvider::new(),
                 settings: utils::settings_manager(),
                 notify_playing_id: RefCell::new(None),
+                notify_rate_id: RefCell::new(None),
                 notify_position_id: RefCell::new(None),
                 notify_song_id: RefCell::new(None),
                 notify_cover_id: RefCell::new(None),
@@ -491,11 +653,520 @@ impl Window {
 
     fn restore_playlist(&self) {
         if let Some(songs) = utils::load_cached_songs() {
-            self.queue_songs(songs);
+            self.queue_songs(songs, false);
         }
     }
 
-    fn queue_songs(&self, queue: Vec<gio::File>) {
+    fn set_speed(&self, rate: f64) {
+        let rate = rate.clamp(0.5, 2.0);
+        if let Some(player) = self.player() {
+            player.set_rate(rate);
+            let _ = self.imp().settings.set_double("playback-rate", rate);
+        }
+    }
+
+    fn adjust_speed(&self, delta: f64) {
+        if let Some(player) = self.player() {
+            let new_rate = ((player.state().rate() + delta) * 20.0).round() / 20.0;
+            self.set_speed(new_rate);
+        }
+    }
+
+    fn cycle_speed(&self) {
+        if let Some(player) = self.player() {
+            player.cycle_rate();
+            let rate = player.state().rate();
+            let _ = self.imp().settings.set_double("playback-rate", rate);
+        }
+    }
+
+    fn save_last_playback_state(&self) {
+        if let Some(player) = self.player() {
+            let state = player.state();
+            if let Some(song) = state.current_song() {
+                let settings = &self.imp().settings;
+                let _ = settings.set_string("last-song-uri", &song.uri());
+                let _ = settings.set_uint64("last-song-position", state.position());
+            }
+        }
+    }
+
+    fn setup_speed_popover(&self) {
+        let popover = gtk::Popover::new();
+        let vbox = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        vbox.set_margin_top(10);
+        vbox.set_margin_bottom(10);
+        vbox.set_margin_start(12);
+        vbox.set_margin_end(12);
+
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title = gtk::Label::new(Some(&i18n("Playback Speed")));
+        title.add_css_class("heading");
+        title.set_hexpand(true);
+        title.set_halign(gtk::Align::Start);
+
+        let value_label = gtk::Label::new(Some("1.00×"));
+        value_label.add_css_class("numeric");
+        header.append(&title);
+        header.append(&value_label);
+        vbox.append(&header);
+
+        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.5, 2.0, 0.05);
+        scale.set_width_request(220);
+        scale.set_draw_value(false);
+        scale.set_value(self.imp().settings.double("playback-rate").clamp(0.5, 2.0));
+        vbox.append(&scale);
+
+        let presets_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        presets_box.set_homogeneous(true);
+        for preset in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
+            let btn = gtk::Button::with_label(&utils::format_rate(preset));
+            btn.add_css_class("flat");
+            btn.connect_clicked(clone!(
+                #[weak(rename_to = win)]
+                self,
+                #[weak]
+                scale,
+                move |_| {
+                    win.set_speed(preset);
+                    scale.set_value(preset);
+                }
+            ));
+            presets_box.append(&btn);
+        }
+        vbox.append(&presets_box);
+
+        let reset_btn = gtk::Button::with_label(&i18n("Reset to 1×"));
+        reset_btn.connect_clicked(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            scale,
+            move |_| {
+                win.set_speed(1.0);
+                scale.set_value(1.0);
+            }
+        ));
+        vbox.append(&reset_btn);
+
+        scale.connect_value_changed(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            value_label,
+            move |s| {
+                let val = (s.value() * 20.0).round() / 20.0;
+                value_label.set_label(&format!("{val:.2}×"));
+                win.set_speed(val);
+            }
+        ));
+
+        value_label.set_label(&format!("{:.2}×", scale.value()));
+        popover.set_child(Some(&vbox));
+
+        // Sync slider whenever popover opens
+        popover.connect_show(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            scale,
+            #[weak]
+            value_label,
+            move |_| {
+                if let Some(player) = win.player() {
+                    let r = player.state().rate();
+                    scale.set_value(r);
+                    value_label.set_label(&format!("{r:.2}×"));
+                }
+            }
+        ));
+
+        self.imp()
+            .playback_control
+            .speed_button()
+            .set_popover(Some(&popover));
+    }
+
+    fn setup_eq_popover(&self) {
+        const FREQS: [&str; 10] = [
+            "29", "59", "119", "237", "474", "947", "1.9k", "3.8k", "7.5k", "15k",
+        ];
+        const PRESETS: [(&str, [f64; 10]); 5] = [
+            ("Flat", [0.0; 10]),
+            ("Bass", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            ("Vocal", [-2.0, -1.0, 0.0, 2.0, 4.0, 4.0, 3.0, 1.0, 0.0, -1.0]),
+            ("Rock", [4.0, 3.0, 1.0, -1.0, -1.0, 1.0, 2.5, 3.5, 4.0, 4.0]),
+            ("EDM", [5.0, 4.5, 2.0, 0.0, -1.0, 0.0, 1.5, 3.0, 4.0, 4.5]),
+        ];
+
+        let settings = self.imp().settings.clone();
+        let initial_enabled = settings.boolean("eq-enabled");
+        let saved_variant = settings.value("eq-bands");
+        let mut initial_bands = [0.0f64; 10];
+        if let Some(vec) = saved_variant.get::<Vec<f64>>() {
+            for (i, v) in vec.into_iter().take(10).enumerate() {
+                initial_bands[i] = v.clamp(-12.0, 12.0);
+            }
+        }
+        let initial_smooth = settings.boolean("smooth-transition");
+
+        if let Some(player) = self.player() {
+            player.set_eq_enabled(initial_enabled);
+            player.set_eq_bands(initial_bands);
+            player.set_smooth_transition(initial_smooth);
+        }
+
+        let popover = gtk::Popover::new();
+        let vbox = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        vbox.set_margin_top(12);
+        vbox.set_margin_bottom(12);
+        vbox.set_margin_start(12);
+        vbox.set_margin_end(12);
+
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title = gtk::Label::new(Some(&i18n("Equalizer (10-Band)")));
+        title.add_css_class("heading");
+        title.set_hexpand(true);
+        title.set_halign(gtk::Align::Start);
+
+        let eq_switch = gtk::Switch::new();
+        eq_switch.set_active(initial_enabled);
+        eq_switch.set_valign(gtk::Align::Center);
+        header.append(&title);
+        header.append(&eq_switch);
+        vbox.append(&header);
+
+        let sliders_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        sliders_box.set_homogeneous(true);
+        let mut scales: Vec<gtk::Scale> = Vec::with_capacity(10);
+
+        let save_bands = {
+            let settings = settings.clone();
+            move |scales: &[gtk::Scale]| {
+                let vals: Vec<f64> = scales.iter().map(|s| s.value()).collect();
+                let _ = settings.set_value("eq-bands", &vals.to_variant());
+            }
+        };
+
+        for i in 0..10 {
+            let col = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let scale = gtk::Scale::with_range(gtk::Orientation::Vertical, -12.0, 12.0, 0.5);
+            scale.set_inverted(true);
+            scale.set_height_request(130);
+            scale.set_draw_value(false);
+            scale.set_value(initial_bands[i]);
+            scale.set_sensitive(initial_enabled);
+
+            let lbl = gtk::Label::new(Some(FREQS[i]));
+            lbl.add_css_class("caption");
+            lbl.add_css_class("dim-label");
+
+            col.append(&scale);
+            col.append(&lbl);
+            sliders_box.append(&col);
+            scales.push(scale);
+        }
+
+        let scales_rc = std::rc::Rc::new(scales);
+        for (i, scale) in scales_rc.iter().enumerate() {
+            let scales_for_save = scales_rc.clone();
+            let settings_for_save = settings.clone();
+            scale.connect_value_changed(clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |s| {
+                    if let Some(player) = win.player() {
+                        player.set_eq_band(i, s.value());
+                    }
+                    let vals: Vec<f64> = scales_for_save.iter().map(|sc| sc.value()).collect();
+                    let _ = settings_for_save.set_value("eq-bands", &vals.to_variant());
+                }
+            ));
+        }
+
+        let presets_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        presets_box.set_homogeneous(true);
+        for (name, preset_vals) in PRESETS {
+            let btn = gtk::Button::with_label(name);
+            btn.add_css_class("flat");
+            let scales_c = scales_rc.clone();
+            let save_c = save_bands.clone();
+            let eq_switch_c = eq_switch.clone();
+            btn.connect_clicked(clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |_| {
+                    if name != "Flat" && !eq_switch_c.is_active() {
+                        eq_switch_c.set_active(true);
+                    }
+                    for (idx, val) in preset_vals.iter().enumerate() {
+                        scales_c[idx].set_value(*val);
+                    }
+                    if let Some(player) = win.player() {
+                        player.set_eq_bands(preset_vals);
+                    }
+                    save_c(&scales_c);
+                }
+            ));
+            presets_box.append(&btn);
+        }
+
+        let scales_for_sw = scales_rc.clone();
+        let settings_for_sw = settings.clone();
+        eq_switch.connect_state_set(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, enabled| {
+                if let Some(player) = win.player() {
+                    player.set_eq_enabled(enabled);
+                }
+                let _ = settings_for_sw.set_boolean("eq-enabled", enabled);
+                for s in scales_for_sw.iter() {
+                    s.set_sensitive(enabled);
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+
+        let smooth_check = gtk::CheckButton::with_label(&i18n("Smooth fade-in on play"));
+        smooth_check.set_active(initial_smooth);
+        let settings_for_smooth = settings.clone();
+        smooth_check.connect_toggled(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |cb| {
+                let on = cb.is_active();
+                if let Some(player) = win.player() {
+                    player.set_smooth_transition(on);
+                }
+                let _ = settings_for_smooth.set_boolean("smooth-transition", on);
+            }
+        ));
+
+        vbox.append(&presets_box);
+        vbox.append(&sliders_box);
+        vbox.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        vbox.append(&smooth_check);
+
+        popover.set_child(Some(&vbox));
+        self.imp()
+            .playback_control
+            .eq_button()
+            .set_popover(Some(&popover));
+    }
+
+    fn save_single_song_playlist(&self, song: Song) {
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        let filter = gtk::FileFilter::new();
+        gtk::FileFilter::set_name(&filter, Some(&i18n("M3U Playlist")));
+        filter.add_mime_type("audio/x-mpegurl");
+        filter.add_pattern("*.m3u");
+        filters.append(&filter);
+
+        let xdg_music = match glib::user_special_dir(glib::UserDirectory::Music) {
+            Some(p) => p,
+            None => glib::current_dir(),
+        };
+
+        let dialog = gtk::FileDialog::builder()
+            .accept_label(&i18n("_Save Playlist"))
+            .filters(&filters)
+            .initial_folder(&gio::File::for_path(&xdg_music))
+            .initial_name("My Playlist.m3u")
+            .modal(true)
+            .title(&i18n("Save Song to Playlist"))
+            .build();
+
+        glib::MainContext::default().spawn_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                if let Ok(file) = dialog.save_future(Some(&win)).await {
+                    match utils::write_m3u(&file, &[song]) {
+                        Ok(_) => win.add_toast(i18n("Saved playlist with one song")),
+                        Err(e) => {
+                            debug!("Unable to save playlist: {}", e);
+                            win.add_toast(i18n("Unable to save playlist"));
+                        }
+                    }
+                }
+            }
+        ));
+    }
+
+    fn play_selected_next(&self) {
+        let Some(player) = self.player() else {
+            return;
+        };
+        let queue = player.queue();
+        if queue.is_shuffled() {
+            self.add_toast(i18n("Turn off shuffle to reorder songs"));
+            return;
+        }
+
+        let current_song = queue.current_song();
+        let mut selected: Vec<Song> = Vec::new();
+        for i in 0..queue.n_songs() {
+            if let Some(song) = queue.song_at(i) {
+                if song.selected() {
+                    let is_current = current_song
+                        .as_ref()
+                        .map(|c| c.equals(&song))
+                        .unwrap_or(false);
+                    if !is_current {
+                        selected.push(song);
+                    }
+                }
+            }
+        }
+
+        if selected.is_empty() {
+            self.add_toast(i18n("Select songs to play next"));
+            return;
+        }
+
+        let count = selected.len();
+        // Move in reverse order so their relative order is preserved right after current song
+        for song in selected.iter().rev() {
+            queue.move_song_next(song);
+            song.set_selected(false);
+        }
+
+        utils::store_playlist(queue);
+        self.set_playlist_selection(false);
+
+        let msg = ni18n_f(
+            "Queued one song to play next",
+            "Queued {} songs to play next",
+            count as u32,
+            &[&count.to_string()],
+        );
+        self.add_toast(msg);
+    }
+
+    fn move_selected_songs(&self, up: bool) {
+        let Some(player) = self.player() else {
+            return;
+        };
+        let queue = player.queue();
+        if queue.is_shuffled() {
+            self.add_toast(i18n("Turn off shuffle to reorder songs"));
+            return;
+        }
+        let n = queue.n_songs();
+        let mut moved = false;
+
+        if up {
+            for i in 1..n {
+                if let Some(song) = queue.song_at(i) {
+                    if song.selected() {
+                        if let Some(prev) = queue.song_at(i - 1) {
+                            if !prev.selected() && queue.move_song(i, i - 1) {
+                                moved = true;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for i in (0..n.saturating_sub(1)).rev() {
+                if let Some(song) = queue.song_at(i) {
+                    if song.selected() {
+                        if let Some(next) = queue.song_at(i + 1) {
+                            if !next.selected() && queue.move_song(i, i + 1) {
+                                moved = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if moved {
+            utils::store_playlist(queue);
+        }
+    }
+
+    fn update_speed_button(&self) {
+        if let Some(player) = self.player() {
+            self.imp()
+                .playback_control
+                .set_rate_label(player.state().rate());
+        }
+    }
+
+    fn open_playlist_songs(&self, files: Vec<gio::File>) {
+        let mut valid = Vec::new();
+        let mut missing = 0u32;
+        for f in files {
+            if f.query_exists(gio::Cancellable::NONE) {
+                valid.push(f);
+            } else {
+                missing += 1;
+            }
+        }
+
+        if valid.is_empty() {
+            self.add_toast(i18n("No songs found in playlist"));
+            return;
+        }
+
+        if missing > 0 {
+            self.add_toast(ni18n_f(
+                "Skipped one missing file in playlist",
+                "Skipped {} missing files in playlist",
+                missing,
+                &[&missing.to_string()],
+            ));
+        }
+
+        if let Some(player) = self.player() {
+            player.clear_queue();
+        }
+        self.reset_queue();
+        self.queue_songs(valid, true);
+    }
+
+    fn save_playlist_to(&self, file: &gio::File) {
+        let Some(player) = self.player() else {
+            return;
+        };
+        let queue = player.queue();
+
+        // Save only the selected songs when a selection exists,
+        // otherwise save the whole queue in its current order
+        let mut selected: Vec<Song> = Vec::new();
+        let mut all: Vec<Song> = Vec::new();
+        for i in 0..queue.n_songs() {
+            if let Some(song) = queue.song_at(i) {
+                if song.selected() {
+                    selected.push(song.clone());
+                }
+                all.push(song);
+            }
+        }
+        let songs = if selected.is_empty() { &all } else { &selected };
+
+        match utils::write_m3u(file, songs) {
+            Ok(n) => {
+                let msg = ni18n_f(
+                    "Saved playlist with one song",
+                    "Saved playlist with {} songs",
+                    n as u32,
+                    &[&n.to_string()],
+                );
+                self.add_toast(msg);
+            }
+            Err(e) => {
+                debug!("Unable to save playlist: {}", e);
+                self.add_toast(i18n("Unable to save playlist"));
+            }
+        }
+    }
+
+    fn queue_songs(&self, queue: Vec<gio::File>, autoplay: bool) {
         if queue.is_empty() {
             self.add_toast(i18n("No available song found"));
             return;
@@ -578,11 +1249,28 @@ impl Window {
                                 queue.n_songs()
                             );
                             if was_empty {
-                                player.skip_to(0);
+                                let last_uri = win.imp().settings.string("last-song-uri");
+                                let last_pos = win.imp().settings.uint64("last-song-position");
+                                let mut restored = false;
+                                if !autoplay && !last_uri.is_empty() {
+                                    for idx in 0..queue.n_songs() {
+                                        if let Some(s) = queue.song_at(idx) {
+                                            if s.uri() == last_uri.as_str() {
+                                                player.restore_song_position(idx, last_pos);
+                                                restored = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if !restored {
+                                    player.skip_to(0);
+                                }
                             }
 
-                            // Allow jumping to the song we just added
-                            if songs.len() == 1 {
+                            if autoplay && was_empty {
+                                player.play();
+                            } else if songs.len() == 1 {
                                 // If we added a single song, and the queue was empty, we
                                 // dispense with the pleasantries and we start playing
                                 // immediately; otherwise, we let the user choose whether
@@ -619,6 +1307,7 @@ impl Window {
 
     fn add_files_to_queue(&self, model: &gio::ListModel) {
         let mut queue: Vec<gio::File> = vec![];
+        let mut playlist_files: Vec<gio::File> = vec![];
 
         for pos in 0..model.n_items() {
             let file = model.item(pos).unwrap().downcast::<gio::File>().unwrap();
@@ -628,9 +1317,12 @@ impl Window {
                 gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
                 gio::Cancellable::NONE,
             ) {
-                match info.file_type() {
+            match info.file_type() {
                     gio::FileType::Regular => {
-                        if let Some(content_type) = info.content_type() {
+                        if utils::is_playlist_file(&file) {
+                            debug!("Adding playlist file '{}' to the queue", file.uri());
+                            playlist_files.push(file);
+                        } else if let Some(content_type) = info.content_type() {
                             if gio::content_type_is_mime_type(&content_type, "audio/*") {
                                 debug!("Adding file '{}' to the queue", file.uri());
                                 queue.push(file);
@@ -647,7 +1339,18 @@ impl Window {
             }
         }
 
-        self.queue_songs(queue);
+        if !playlist_files.is_empty() {
+            let mut songs: Vec<gio::File> = Vec::new();
+            for pf in &playlist_files {
+                songs.extend(utils::load_playlist_file(pf));
+            }
+            // Any plain songs dropped alongside a playlist go first
+            songs.splice(0..0, queue);
+            self.open_playlist_songs(songs);
+            return;
+        }
+
+        self.queue_songs(queue, false);
     }
 
     // Bind the PlayerState to the UI
@@ -670,6 +1373,20 @@ impl Window {
                 ),
             );
             imp.notify_playing_id.replace(Some(notify_playing_id));
+
+            // Keep the speed button label in sync with the playback rate
+            self.update_speed_button();
+            let notify_rate_id = state.connect_notify_local(
+                Some("rate"),
+                clone!(
+                    #[weak(rename_to = win)]
+                    self,
+                    move |_, _| {
+                        win.update_speed_button();
+                    }
+                ),
+            );
+            imp.notify_rate_id.replace(Some(notify_rate_id));
 
             // Update the position labels
             self.update_position_labels();
@@ -742,6 +1459,9 @@ impl Window {
             let state = player.state();
 
             if let Some(id) = self.imp().notify_playing_id.take() {
+                state.disconnect(id);
+            }
+            if let Some(id) = self.imp().notify_rate_id.take() {
                 state.disconnect(id);
             }
             if let Some(id) = self.imp().notify_position_id.take() {
@@ -935,6 +1655,39 @@ impl Window {
 
         self.imp()
             .playlist_view
+            .queue_move_up_button()
+            .connect_clicked(clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |_| {
+                    win.move_selected_songs(true);
+                }
+            ));
+
+        self.imp()
+            .playlist_view
+            .queue_move_down_button()
+            .connect_clicked(clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |_| {
+                    win.move_selected_songs(false);
+                }
+            ));
+
+        self.imp()
+            .playlist_view
+            .queue_play_next_button()
+            .connect_clicked(clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |_| {
+                    win.play_selected_next();
+                }
+            ));
+
+        self.imp()
+            .playlist_view
             .queue_remove_button()
             .connect_clicked(clone!(
                 #[weak(rename_to = win)]
@@ -1008,6 +1761,7 @@ impl Window {
                 .set_int("window-height", height)
                 .expect("Unable to stop window-height");
 
+            window.save_last_playback_state();
             window.unbind_queue();
             window.unbind_state();
             window.unbind_waveform();
@@ -1040,6 +1794,13 @@ impl Window {
             // only updates player state when the value changes.
             player.set_replaygain(replaygain);
 
+            // Restore the saved playback speed
+            let rate = self.imp().settings.double("playback-rate");
+            player.set_rate(rate);
+            self.update_speed_button();
+            self.setup_speed_popover();
+            self.setup_eq_popover();
+
             self.imp()
                 .playback_control
                 .set_repeat_mode(queue.repeat_mode());
@@ -1058,6 +1819,17 @@ impl Window {
                 self.imp()
                     .add_folder_button
                     .remove_css_class("suggested-action");
+            } else if queue.is_empty() {
+                let default_dir = self.imp().settings.string("default-music-folder");
+                if !default_dir.is_empty() {
+                    let folder = gio::File::for_path(default_dir.as_str());
+                    if folder.query_exists(gio::Cancellable::NONE) {
+                        let files = utils::load_files_from_folder(&folder, true);
+                        if !files.is_empty() {
+                            self.queue_songs(files, false);
+                        }
+                    }
+                }
             } else {
                 self.imp().restore_playlist_button.set_visible(false);
                 self.imp()
@@ -1129,6 +1901,242 @@ impl Window {
                     .property_expression("item")
                     .chain_property::<Song>("selected")
                     .bind(&row, "selected", gtk::Widget::NONE);
+
+                // Drag-and-drop reordering within the playlist
+                let drag_source = gtk::DragSource::new();
+                drag_source.set_actions(gdk::DragAction::MOVE);
+                drag_source.connect_prepare(clone!(
+                    #[weak]
+                    row,
+                    #[upgrade_or]
+                    None,
+                    move |_, _, _| {
+                        row.song()
+                            .map(|song| gdk::ContentProvider::for_value(&song.uri().to_value()))
+                    }
+                ));
+                drag_source.connect_drag_begin(clone!(
+                    #[weak]
+                    row,
+                    move |source, _| {
+                        let paintable = gtk::WidgetPaintable::new(Some(&row));
+                        source.set_icon(Some(&paintable), 16, 16);
+                    }
+                ));
+                row.add_controller(drag_source);
+
+                let drop_target = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
+                drop_target.connect_drop(clone!(
+                    #[weak]
+                    win,
+                    #[weak]
+                    row,
+                    #[upgrade_or]
+                    false,
+                    move |_, value, _, _| {
+                        let Ok(dragged_uri) = value.get::<String>() else {
+                            return false;
+                        };
+                        let Some(target_song) = row.song() else {
+                            return false;
+                        };
+                        let Some(player) = win.player() else {
+                            return false;
+                        };
+                        let queue = player.queue();
+                        if queue.is_shuffled() {
+                            win.add_toast(i18n("Turn off shuffle to reorder songs"));
+                            return false;
+                        }
+                        let mut from = None;
+                        let mut to = None;
+                        for i in 0..queue.n_songs() {
+                            if let Some(s) = queue.song_at(i) {
+                                if s.uri() == dragged_uri {
+                                    from = Some(i);
+                                }
+                                if s.equals(&target_song) {
+                                    to = Some(i);
+                                }
+                            }
+                        }
+                        if let (Some(f), Some(t)) = (from, to) {
+                            if queue.move_song(f, t) {
+                                utils::store_playlist(queue);
+                                return true;
+                            }
+                        }
+                        false
+                    }
+                ));
+                row.add_controller(drop_target);
+
+                // Right-click context menu on song rows
+                let right_click = gtk::GestureClick::builder().button(3).build();
+                right_click.connect_pressed(clone!(
+                    #[weak]
+                    win,
+                    #[weak]
+                    row,
+                    move |gesture, _, x, y| {
+                        let Some(song) = row.song() else {
+                            return;
+                        };
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+
+                        let popover = gtk::Popover::new();
+                        popover.set_has_arrow(true);
+                        popover.set_parent(&row);
+                        popover.set_pointing_to(Some(&gdk::Rectangle::new(
+                            x as i32, y as i32, 1, 1,
+                        )));
+
+                        let menu_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                        menu_box.set_margin_top(6);
+                        menu_box.set_margin_bottom(6);
+                        menu_box.set_margin_start(6);
+                        menu_box.set_margin_end(6);
+
+                        let add_item = |label: &str| {
+                            let btn = gtk::Button::with_label(label);
+                            btn.add_css_class("flat");
+                            btn.set_halign(gtk::Align::Fill);
+                            if let Some(child) = btn.child() {
+                                if let Ok(lbl) = child.downcast::<gtk::Label>() {
+                                    lbl.set_xalign(0.0);
+                                }
+                            }
+                            menu_box.append(&btn);
+                            btn
+                        };
+
+                        let play_next_btn = add_item(&i18n("Play Next"));
+                        let move_up_btn = add_item(&i18n("Move Up"));
+                        let move_down_btn = add_item(&i18n("Move Down"));
+                        let save_btn = add_item(&i18n("Save to Playlist…"));
+                        let folder_btn = add_item(&i18n("Show in Folder"));
+                        menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                        let remove_btn = add_item(&i18n("Remove"));
+
+                        play_next_btn.connect_clicked(clone!(
+                            #[weak]
+                            win,
+                            #[weak]
+                            popover,
+                            #[strong]
+                            song,
+                            move |_| {
+                                popover.popdown();
+                                if let Some(player) = win.player() {
+                                    let queue = player.queue();
+                                    if queue.move_song_next(&song) {
+                                        utils::store_playlist(queue);
+                                    } else if queue.is_shuffled() {
+                                        win.add_toast(i18n("Turn off shuffle to reorder songs"));
+                                    }
+                                }
+                            }
+                        ));
+
+                        move_up_btn.connect_clicked(clone!(
+                            #[weak]
+                            win,
+                            #[weak]
+                            popover,
+                            #[strong]
+                            song,
+                            move |_| {
+                                popover.popdown();
+                                if let Some(player) = win.player() {
+                                    let queue = player.queue();
+                                    if let Some(idx) = queue.index_of(&song) {
+                                        if idx > 0 && queue.move_song(idx, idx - 1) {
+                                            utils::store_playlist(queue);
+                                        }
+                                    }
+                                }
+                            }
+                        ));
+
+                        move_down_btn.connect_clicked(clone!(
+                            #[weak]
+                            win,
+                            #[weak]
+                            popover,
+                            #[strong]
+                            song,
+                            move |_| {
+                                popover.popdown();
+                                if let Some(player) = win.player() {
+                                    let queue = player.queue();
+                                    if let Some(idx) = queue.index_of(&song) {
+                                        if idx + 1 < queue.n_songs()
+                                            && queue.move_song(idx, idx + 1)
+                                        {
+                                            utils::store_playlist(queue);
+                                        }
+                                    }
+                                }
+                            }
+                        ));
+
+                        save_btn.connect_clicked(clone!(
+                            #[weak]
+                            win,
+                            #[weak]
+                            popover,
+                            #[strong]
+                            song,
+                            move |_| {
+                                popover.popdown();
+                                win.save_single_song_playlist(song.clone());
+                            }
+                        ));
+
+                        folder_btn.connect_clicked(clone!(
+                            #[weak]
+                            win,
+                            #[weak]
+                            popover,
+                            #[strong]
+                            song,
+                            move |_| {
+                                popover.popdown();
+                                if let Some(parent) = song.file().parent() {
+                                    let _ = gio::AppInfo::launch_default_for_uri(
+                                        &parent.uri(),
+                                        gio::AppLaunchContext::NONE,
+                                    );
+                                } else {
+                                    win.add_toast(i18n("Unable to open folder"));
+                                }
+                            }
+                        ));
+
+                        remove_btn.connect_clicked(clone!(
+                            #[weak]
+                            win,
+                            #[weak]
+                            popover,
+                            #[strong]
+                            song,
+                            move |_| {
+                                popover.popdown();
+                                win.remove_song(&song);
+                                if let Some(player) = win.player() {
+                                    utils::store_playlist(player.queue());
+                                }
+                            }
+                        ));
+
+                        popover.set_child(Some(&menu_box));
+                        popover.connect_closed(move |p| {
+                            p.unparent();
+                        });
+                        popover.popup();
+                    }
+                ));
+                row.add_controller(right_click);
             }
         ));
         imp.playlist_view
@@ -1273,6 +2281,11 @@ impl Window {
 
                 let position = state.position() as f64 / state.duration() as f64;
                 self.set_song_position(position);
+
+                // Save playback position periodically (every 5 seconds)
+                if elapsed % 5 == 0 {
+                    self.save_last_playback_state();
+                }
             } else {
                 self.set_song_time(None, None);
                 self.set_song_position(0.0);
@@ -1287,6 +2300,7 @@ impl Window {
             self.update_playlist_time();
             self.update_title(state.current_song().as_ref());
             self.update_style(state.current_song().as_ref());
+            self.save_last_playback_state();
         }
     }
 
@@ -1308,65 +2322,51 @@ impl Window {
         if let Some(player) = self.player() {
             let queue = player.queue();
             let n_songs = queue.n_songs();
-            if let Some(current) = queue.current_song_index() {
-                let mut remaining_time = 0;
-                for pos in 0..n_songs {
-                    let song = queue.song_at(pos).unwrap();
-                    if pos >= current {
-                        remaining_time += song.duration();
-                    }
-                }
-
-                let remaining_min = ((remaining_time - (remaining_time % 60)) / 60) as u32;
-                let remaining_hrs = (remaining_min - (remaining_min % 60)) / 60;
-
-                let remaining_str = if remaining_hrs > 0 {
-                    // Translators: the `{}` must be left unmodified, and
-                    // it will be replaced by the number of minutes remaining
-                    // in the string "N hours M minutes remaining"
-                    let minutes = ni18n_f(
-                        "{} minute",
-                        "{} minutes",
-                        remaining_min % 60,
-                        &[&(remaining_min % 60).to_string()],
-                    );
-
-                    // Translators: `{hours}` and `{minutes}` must be left
-                    // unmodified, and they will be replaced by number of
-                    // hours and by the translated number of minutes
-                    // remaining, respectively
-                    ni18n_k(
-                        "{hours} hour {minutes} remaining",
-                        "{hours} hours {minutes} remaining",
-                        remaining_hrs,
-                        &[("hours", &remaining_hrs.to_string()), ("minutes", &minutes)],
-                    )
-                } else {
-                    ni18n_f(
-                        // Translators: the '{}' must be left unmodified, and
-                        // it will be replaced by the number of minutes remaining
-                        // in the playlist
-                        "{} minute remaining",
-                        "{} minutes remaining",
-                        remaining_min,
-                        &[&remaining_min.to_string()],
-                    )
-                };
-
-                self.imp()
-                    .playlist_view
-                    .queue_length_label()
-                    .set_label(&remaining_str);
-                self.imp()
-                    .playlist_view
-                    .queue_length_label()
-                    .set_visible(true);
-            } else {
+            if n_songs == 0 {
                 self.imp()
                     .playlist_view
                     .queue_length_label()
                     .set_visible(false);
+                return;
             }
+
+            let format_dur = |secs: u64| -> String {
+                let mins = secs / 60;
+                let hrs = mins / 60;
+                if hrs > 0 {
+                    format!("{hrs}h {}m", mins % 60)
+                } else {
+                    format!("{mins}m")
+                }
+            };
+
+            let total_time = queue.total_duration();
+            let label = if let Some(current) = queue.current_song_index() {
+                let mut remaining_time = 0u64;
+                for pos in current..n_songs {
+                    if let Some(song) = queue.song_at(pos) {
+                        remaining_time += song.duration();
+                    }
+                }
+                let song_word = if n_songs == 1 { "song" } else { "songs" };
+                format!(
+                    "{n_songs} {song_word} • {} ({} left)",
+                    format_dur(total_time),
+                    format_dur(remaining_time)
+                )
+            } else {
+                let song_word = if n_songs == 1 { "song" } else { "songs" };
+                format!("{n_songs} {song_word} • {}", format_dur(total_time))
+            };
+
+            self.imp()
+                .playlist_view
+                .queue_length_label()
+                .set_label(&label);
+            self.imp()
+                .playlist_view
+                .queue_length_label()
+                .set_visible(true);
         }
     }
 

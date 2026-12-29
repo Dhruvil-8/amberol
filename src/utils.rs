@@ -11,6 +11,7 @@ use log::{debug, warn};
 use crate::{
     audio::{Queue, Song},
     config::APPLICATION_ID,
+    i18n::i18n,
 };
 
 pub fn settings_manager() -> gio::Settings {
@@ -303,4 +304,137 @@ pub fn has_cached_playlist() -> bool {
     pls_cache.push("current.pls");
 
     pls_cache.exists()
+}
+
+pub fn is_playlist_file(file: &gio::File) -> bool {
+    match file.path() {
+        Some(path) => match path.extension().and_then(|e| e.to_str()) {
+            Some(ext) => {
+                let ext = ext.to_ascii_lowercase();
+                ext == "m3u" || ext == "m3u8" || ext == "pls"
+            }
+            None => false,
+        },
+        None => false,
+    }
+}
+
+fn resolve_playlist_entry(base_dir: Option<&gio::File>, line: &str) -> Option<gio::File> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+
+    // file:// URIs are used as-is
+    if line.starts_with("file://") {
+        return Some(gio::File::for_uri(line));
+    }
+
+    let rel = std::path::Path::new(line);
+    if rel.is_absolute() {
+        return Some(gio::File::for_path(rel));
+    }
+
+    // Relative entries are resolved against the playlist's folder
+    if let Some(dir) = base_dir {
+        if let Some(dir_path) = dir.path() {
+            return Some(gio::File::for_path(dir_path.join(rel)));
+        }
+    }
+
+    Some(gio::File::for_path(rel))
+}
+
+pub fn load_playlist_file(file: &gio::File) -> Vec<gio::File> {
+    let Some(path) = file.path() else {
+        warn!("Unable to read playlist without a path: {}", file.uri());
+        return Vec::new();
+    };
+
+    let content = match std::fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            warn!("Unable to read playlist {:?}: {}", path, e);
+            return Vec::new();
+        }
+    };
+
+    let base_dir = file.parent();
+    let mut res = Vec::new();
+
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // PLS entries look like File1=/path/to/song.mp3
+        let entry = if let Some(eq) = line.to_ascii_lowercase().find("file") {
+            if line[eq..].to_ascii_lowercase().starts_with("file")
+                && line[eq..].contains('=')
+            {
+                match line[eq..].split_once('=') {
+                    Some((_, v)) => v.trim(),
+                    None => line,
+                }
+            } else {
+                line
+            }
+        } else {
+            line
+        };
+
+        if let Some(f) = resolve_playlist_entry(base_dir.as_ref(), entry) {
+            res.push(f);
+        }
+    }
+
+    debug!("Loaded {} entries from playlist {:?}", res.len(), path);
+    res
+}
+
+pub fn write_m3u(file: &gio::File, songs: &[Song]) -> Result<usize, String> {
+    let Some(mut path) = file.path() else {
+        return Err("Saved playlist has no local path".to_string());
+    };
+
+    // Auto-append .m3u extension if omitted
+    if path.extension().is_none() {
+        path.set_extension("m3u");
+    }
+
+    let base_dir = path.parent();
+    let mut out = String::from("#EXTM3U\n");
+    let mut count = 0usize;
+    for song in songs {
+        if let Some(p) = song.file().path() {
+            let duration = song.duration() as i64;
+            let artist = song.artist();
+            let title = song.title();
+            if artist == i18n("Unknown artist") || artist.is_empty() {
+                out.push_str(&format!("#EXTINF:{duration},{title}\n"));
+            } else {
+                out.push_str(&format!("#EXTINF:{duration},{artist} - {title}\n"));
+            }
+
+            let entry = if let Some(dir) = base_dir {
+                p.strip_prefix(dir).unwrap_or(&p)
+            } else {
+                &p
+            };
+            out.push_str(&entry.to_string_lossy());
+            out.push('\n');
+            count += 1;
+        }
+    }
+
+    std::fs::write(&path, out).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+pub fn format_rate(rate: f64) -> String {
+    if (rate - rate.trunc()).abs() < 0.001 {
+        format!("{}×", rate as i32)
+    } else {
+        format!("{}×", rate)
+    }
 }

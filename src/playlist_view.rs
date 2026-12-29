@@ -21,7 +21,15 @@ mod imp {
         #[template_child]
         pub queue_select_all_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub queue_move_up_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub queue_move_down_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub queue_remove_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub queue_play_next_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub queue_save_playlist_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub queue_selected_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -102,8 +110,24 @@ impl PlaylistView {
         self.imp().queue_remove_button.get()
     }
 
+    pub fn queue_play_next_button(&self) -> gtk::Button {
+        self.imp().queue_play_next_button.get()
+    }
+
+    pub fn queue_save_playlist_button(&self) -> gtk::Button {
+        self.imp().queue_save_playlist_button.get()
+    }
+
     pub fn queue_select_all_button(&self) -> gtk::Button {
         self.imp().queue_select_all_button.get()
+    }
+
+    pub fn queue_move_up_button(&self) -> gtk::Button {
+        self.imp().queue_move_up_button.get()
+    }
+
+    pub fn queue_move_down_button(&self) -> gtk::Button {
+        self.imp().queue_move_down_button.get()
     }
 
     pub fn queue_selected_label(&self) -> gtk::Label {

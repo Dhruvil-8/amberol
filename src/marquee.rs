@@ -66,6 +66,7 @@ mod imp {
 
             let widget = &*self.obj();
 
+            widget.set_overflow(gtk::Overflow::Hidden);
             self.child.set_parent(widget);
             self.child.set_xalign(0.5);
 
@@ -172,12 +173,7 @@ mod imp {
 
             let gradient_width = SPACING * 0.5;
 
-            let bounds = graphene::Rect::new(
-                -gradient_width,
-                label_bounds.y(),
-                width + gradient_width,
-                label_height,
-            );
+            let bounds = graphene::Rect::new(0.0, label_bounds.y(), width, label_height);
 
             snapshot.push_mask(gsk::MaskMode::InvertedAlpha);
             {
@@ -238,10 +234,12 @@ mod imp {
             }
 
             // restart animation if label was changed
+            self.rotation_progress.set(0.0);
             let animation = self.animation.get().unwrap();
             if animation.state() == adw::AnimationState::Playing {
                 animation.skip();
             }
+            self.obj().queue_resize();
         }
 
         fn set_rotation_progress(&self, value: f32) {
